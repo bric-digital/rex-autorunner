@@ -1,6 +1,6 @@
 {
   "name": "@bric/rex-autorunner",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "REX module: config-driven study lifecycle engine (phase autorunner).",
   "keywords": [
     "extension",
@@ -18,9 +18,8 @@
     "url": "git+https://github.com/bric-digital/rex-autorunner.git"
   },
   "exports": {
-    "./autorunner": "./src/autorunner.mts",
-    "./driver": "./src/autorunner-driver.mts",
-    "./types": "./src/types.mts"
+    ".": "./src/autorunner.mts",
+    "./autorunner": "./src/autorunner.mts"
   },
   "scripts": {
     "build": "tsc --noEmit",

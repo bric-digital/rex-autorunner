@@ -1,9 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { AutorunnerDriver } from './autorunner-driver.mts'
-import type { AutorunnerDriverDeps } from './autorunner-driver.mts'
-import type { AutorunnerState } from './types.mts'
+import { AutorunnerDriver } from './autorunner.mts'
+import type { AutorunnerDriverDeps, AutorunnerState } from './autorunner.mts'
 
 const DAY = 86400
 const DAY_MS = DAY * 1000
