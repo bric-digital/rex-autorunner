@@ -1,0 +1,34 @@
+{
+  "name": "@bric/rex-autorunner",
+  "version": "0.0.1",
+  "description": "REX module: config-driven study lifecycle engine (phase autorunner).",
+  "keywords": [
+    "extension",
+    "rex"
+  ],
+  "author": "Behavioral Research Innovation Center",
+  "type": "module",
+  "main": "src/autorunner.mts",
+  "homepage": "https://github.com/bric-digital/rex-autorunner",
+  "bugs": {
+    "url": "https://github.com/bric-digital/rex-autorunner/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bric-digital/rex-autorunner.git"
+  },
+  "exports": {
+    "./autorunner": "./src/autorunner.mts",
+    "./driver": "./src/autorunner-driver.mts",
+    "./types": "./src/types.mts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "lint": "eslint src",
+    "test": "node --test --experimental-strip-types src/*.spec.mts"
+  },
+  "dependencies": {
+    "@bric/rex-core": "github:bric-digital/rex-core",
+    "@types/node": "^25.6.0"
+  }
+}

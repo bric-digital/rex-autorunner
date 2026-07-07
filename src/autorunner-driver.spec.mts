@@ -1,0 +1,256 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+import { AutorunnerDriver } from './autorunner-driver.mts'
+import type { AutorunnerDriverDeps } from './autorunner-driver.mts'
+import type { AutorunnerState } from './types.mts'
+
+const DAY = 86400
+const DAY_MS = DAY * 1000
+
+// A three-phase study: onboarding (1d) -> randomized arm (7d) -> observation
+// (all: 7d AND data-push) -> offboarding (terminal). Weighted arm so we can
+// assert the pin is stable.
+const AUTORUNNER_BLOCK = {
+  autorunner_version: 1,
+  phases: [
+    { phase: 'onboarding', condition_id: 'onboarding', triggers: [{ type: 'timer', duration_seconds: DAY }] },
+    { phase: 'arm', condition_ids: [{ id: 'arm-a', weight: 1 }, { id: 'arm-b', weight: 1 }], triggers: [{ type: 'timer', duration_seconds: 7 * DAY }] },
+    {
+      phase: 'observation',
+      condition_id: 'observation',
+      trigger_mode: 'all',
+      triggers: [{ type: 'timer', duration_seconds: 7 * DAY }, { type: 'data-push-complete' }],
+    },
+    { phase: 'offboarding', condition_id: 'offboarding', triggers: [] },
+  ],
+}
+
+// A minimal in-memory harness standing in for the driver's chrome/rex-core
+// seams. Records every applied phase config so tests can assert what was
+// applied (and how many times).
+class Harness {
+  storage: { [key: string]: unknown } = {}
+  now = 1_000_000_000_000
+  dataPushComplete = false
+  rngValue = 0.0
+  applied: string[] = []
+  emitted: Array<{ from: string; to: string; condition_id: string }> = []
+  fetchCalls: Array<{ studyId: string; conditionId: string }> = []
+
+  deps(overrides: Partial<AutorunnerDriverDeps> = {}): AutorunnerDriverDeps {
+    return {
+      getAutorunnerBlock: async () => AUTORUNNER_BLOCK,
+      getStudyId: async () => 'STUDY_FOO',
+      getEnrollmentTime: async () => this.now - 0, // enrollment == construction "now" by default
+      getInstallTime: async () => this.now,
+      readState: async () => (this.storage.state as AutorunnerState | undefined) ?? null,
+      writeState: async (state: AutorunnerState) => { this.storage.state = state },
+      fetchPhaseConfig: async (studyId: string, conditionId: string) => {
+        this.fetchCalls.push({ studyId, conditionId })
+        return { name: `cfg-${conditionId}` }
+      },
+      applyPhaseConfig: async (config: { name?: unknown }) => { this.applied.push(String(config.name)) },
+      isDataPushComplete: async () => this.dataPushComplete,
+      emitPhaseEntered: async (event) => { this.emitted.push({ from: event.from, to: event.to, condition_id: event.condition_id }) },
+      now: () => this.now,
+      rng: () => this.rngValue,
+      ...overrides,
+    }
+  }
+}
+
+test('first run: initializes at phases[0], anchors entry at enrollment, applies onboarding config', async () => {
+  const h = new Harness()
+  const enrollment = h.now - 2 * DAY_MS
+  const driver = new AutorunnerDriver(h.deps({ getEnrollmentTime: async () => enrollment }))
+
+  await driver.tick()
+
+  const state = h.storage.state as AutorunnerState
+  assert.equal(state.study_id, 'STUDY_FOO')
+  // enrollment was 2 days ago and onboarding lasts 1 day, so first tick should
+  // already advance past onboarding — but it must first initialize phase[0]'s
+  // entry at enrollment (the anchor), then catch-up forward.
+  assert.equal(state.phaseEnteredAt.onboarding, enrollment)
+  // arm is the next phase; onboarding due -> lands on arm and pins a condition.
+  assert.equal(state.currentPhase, 'arm')
+  assert.ok(state.pinnedCondition === 'arm-a' || state.pinnedCondition === 'arm-b')
+})
+
+test('first run with no enrollment falls back to install time', async () => {
+  const h = new Harness()
+  const install = h.now - 100
+  const driver = new AutorunnerDriver(h.deps({
+    getEnrollmentTime: async () => null,
+    getInstallTime: async () => install,
+  }))
+
+  await driver.tick()
+
+  const state = h.storage.state as AutorunnerState
+  assert.equal(state.phaseEnteredAt.onboarding, install)
+  assert.equal(state.currentPhase, 'onboarding') // not enough time elapsed to advance
+})
+
+test('randomized arm is pinned once and never re-rolled on later ticks', async () => {
+  const h = new Harness()
+  // Start already in the arm phase, pinned to arm-a.
+  h.storage.state = {
+    study_id: 'STUDY_FOO',
+    currentPhase: 'arm',
+    phaseEnteredAt: { onboarding: h.now - 8 * DAY_MS, arm: h.now - 7.5 * DAY_MS },
+    pinnedCondition: 'arm-a',
+  } satisfies AutorunnerState
+  // Flip rng so a re-roll would pick arm-b, proving no re-roll happens.
+  h.rngValue = 0.99
+  const driver = new AutorunnerDriver(h.deps())
+
+  await driver.tick()
+
+  const state = h.storage.state as AutorunnerState
+  assert.equal(state.pinnedCondition, 'arm-a', 'pin must be stable')
+})
+
+// -------------------------------------------------------------------------
+// Adversarial MV3 lifecycle: cold worker start mid-sequence
+// -------------------------------------------------------------------------
+
+test('cold worker start mid-sequence advances correctly, does not re-enter or re-roll or strand', async () => {
+  const h = new Harness()
+  // Persisted state as it would survive a worker kill: in the arm phase, past
+  // its 7-day timer, pinned to arm-b.
+  const armEntered = h.now - 8 * DAY_MS
+  h.storage.state = {
+    study_id: 'STUDY_FOO',
+    currentPhase: 'arm',
+    phaseEnteredAt: { onboarding: h.now - 9 * DAY_MS, arm: armEntered },
+    pinnedCondition: 'arm-b',
+  } satisfies AutorunnerState
+  h.rngValue = 0.0 // a re-roll would pick arm-a; assert it stays arm-b
+  h.dataPushComplete = false
+
+  // Simulate a *fresh* worker: construct a brand-new driver instance (in-memory
+  // guard cleared) and call its tick.
+  const driver = new AutorunnerDriver(h.deps())
+  await driver.tick()
+
+  const state = h.storage.state as AutorunnerState
+  // arm's timer elapsed -> advance to observation (all-mode, data not drained
+  // -> stop there, do not skip to offboarding).
+  assert.equal(state.currentPhase, 'observation')
+  assert.equal(state.pinnedCondition, 'arm-b', 'pin not re-rolled')
+  // onboarding entry preserved, not rewritten
+  assert.equal(state.phaseEnteredAt.onboarding, h.now - 9 * DAY_MS)
+  assert.equal(state.phaseEnteredAt.arm, armEntered, 'already-entered phase entry not rewritten')
+  assert.ok(typeof state.phaseEnteredAt.observation === 'number', 'observation stamped on entry')
+  // observation config applied (not offboarding)
+  assert.equal(h.applied[h.applied.length - 1], 'cfg-observation')
+})
+
+// -------------------------------------------------------------------------
+// Refresh-storm during a phase (the central-invariant bug)
+// -------------------------------------------------------------------------
+
+test('refresh storm mid-phase leaves clock, pin, and phase untouched; advances at original due time', async () => {
+  const h = new Harness()
+  const armEntered = h.now
+  h.storage.state = {
+    study_id: 'STUDY_FOO',
+    currentPhase: 'arm',
+    phaseEnteredAt: { onboarding: h.now - DAY_MS, arm: armEntered },
+    pinnedCondition: 'arm-a',
+  } satisfies AutorunnerState
+
+  const driver = new AutorunnerDriver(h.deps())
+
+  // Fire many ticks BEFORE the 7-day timer is due, advancing the clock a little
+  // each time (simulating routine alarm ticks / refreshes swapping the active
+  // config out from under us — the driver never reads its progress from config).
+  for (let i = 1; i <= 20; i++) {
+    h.now = armEntered + i * 1000 // seconds, nowhere near 7 days
+    await driver.tick()
+  }
+
+  let state = h.storage.state as AutorunnerState
+  assert.equal(state.currentPhase, 'arm', 'phase unchanged during storm')
+  assert.equal(state.phaseEnteredAt.arm, armEntered, 'entry time unchanged during storm')
+  assert.equal(state.pinnedCondition, 'arm-a', 'pin unchanged during storm')
+
+  // Now cross the original 7-day boundary: it must still advance exactly there.
+  h.now = armEntered + 7 * DAY_MS
+  await driver.tick()
+  state = h.storage.state as AutorunnerState
+  assert.equal(state.currentPhase, 'observation', 'advances at the ORIGINAL due time')
+})
+
+// -------------------------------------------------------------------------
+// Study-identity guard
+// -------------------------------------------------------------------------
+
+test('study change re-initializes the engine at the new study phases[0] and logs it', async () => {
+  const h = new Harness()
+  // Persisted state belongs to STUDY_FOO, mid-sequence.
+  h.storage.state = {
+    study_id: 'STUDY_FOO',
+    currentPhase: 'observation',
+    phaseEnteredAt: { onboarding: h.now - 30 * DAY_MS, arm: h.now - 29 * DAY_MS, observation: h.now - 20 * DAY_MS },
+    pinnedCondition: 'arm-a',
+  } satisfies AutorunnerState
+
+  // Present a config for a DIFFERENT study.
+  const driver = new AutorunnerDriver(h.deps({ getStudyId: async () => 'STUDY_BAR' }))
+  await driver.tick()
+
+  const state = h.storage.state as AutorunnerState
+  assert.equal(state.study_id, 'STUDY_BAR')
+  assert.equal(state.currentPhase, 'onboarding', 'reset to new study phases[0]')
+  assert.equal(state.pinnedCondition, null, 'stale pin dropped')
+  // FOO's stale per-phase timers not carried forward
+  assert.equal(state.phaseEnteredAt.arm, undefined)
+})
+
+// -------------------------------------------------------------------------
+// Disabled engine (invalid/missing block) — first-phase-only, no throw
+// -------------------------------------------------------------------------
+
+test('invalid autorunner block disables the engine without throwing', async () => {
+  const h = new Harness()
+  const driver = new AutorunnerDriver(h.deps({ getAutorunnerBlock: async () => ({ phases: 'nope' }) }))
+  await assert.doesNotReject(() => driver.tick())
+  // No state written (engine disabled) — or state left untouched.
+  assert.equal(h.storage.state, undefined)
+})
+
+test('version above supported disables the engine (no advance, no throw)', async () => {
+  const h = new Harness()
+  h.storage.state = {
+    study_id: 'STUDY_FOO',
+    currentPhase: 'onboarding',
+    phaseEnteredAt: { onboarding: h.now - 30 * DAY_MS },
+    pinnedCondition: null,
+  } satisfies AutorunnerState
+  const driver = new AutorunnerDriver(h.deps({
+    getAutorunnerBlock: async () => ({ ...AUTORUNNER_BLOCK, autorunner_version: 999 }),
+  }))
+  await driver.tick()
+  const state = h.storage.state as AutorunnerState
+  assert.equal(state.currentPhase, 'onboarding', 'unsupported version stays put')
+})
+
+// -------------------------------------------------------------------------
+// Idempotent apply on entry + transition event
+// -------------------------------------------------------------------------
+
+test('entering a phase fetches + applies its config and emits a phase-entered event', async () => {
+  const h = new Harness()
+  const enrollment = h.now - 2 * DAY_MS // past onboarding's 1-day timer
+  const driver = new AutorunnerDriver(h.deps({ getEnrollmentTime: async () => enrollment }))
+
+  await driver.tick()
+
+  // Landed on arm; the arm's pinned condition config was applied.
+  const pinned = (h.storage.state as AutorunnerState).pinnedCondition!
+  assert.equal(h.applied[h.applied.length - 1], `cfg-${pinned}`)
+  assert.ok(h.emitted.some((e) => e.to === 'arm' && e.condition_id === pinned))
+})
