@@ -253,3 +253,32 @@ test('entering a phase fetches + applies its config and emits a phase-entered ev
   assert.equal(h.applied[h.applied.length - 1], `cfg-${pinned}`)
   assert.ok(h.emitted.some((e) => e.to === 'arm' && e.condition_id === pinned))
 })
+
+// -------------------------------------------------------------------------
+// Kill-mid-apply: worker dies after state is advanced but before the fetch/
+// apply side effects complete. A fresh worker's next tick must retry the
+// apply for the phase it is already sitting on, not skip it as "no advance."
+// -------------------------------------------------------------------------
+
+test('cold worker start after kill-mid-apply retries the stranded phase config', async () => {
+  const h = new Harness()
+  // Persisted exactly as enterPhase leaves it right after writeState() but
+  // before fetchPhaseConfig/applyPhaseConfig ran: currentPhase already reads
+  // "observation", nothing has been applied yet.
+  h.storage.state = {
+    study_id: 'STUDY_FOO',
+    currentPhase: 'observation',
+    phaseEnteredAt: { onboarding: h.now - 9 * DAY_MS, arm: h.now - 8 * DAY_MS, observation: h.now },
+    pinnedCondition: 'arm-a',
+  } satisfies AutorunnerState
+  h.dataPushComplete = false // observation's own advance must stay blocked
+
+  const driver = new AutorunnerDriver(h.deps())
+  await driver.tick()
+
+  assert.ok(
+    h.applied.includes('cfg-observation'),
+    'a fresh worker must retry the apply for the phase it is already on, not skip it',
+  )
+  assert.equal(h.fetchCalls[h.fetchCalls.length - 1]?.conditionId, 'observation')
+})

@@ -69,6 +69,13 @@ export interface AutorunnerState {
   currentPhase: string
   phaseEnteredAt: { [phaseLabel: string]: number }
   pinnedCondition: ConditionId | null
+  // The last phase whose config artifact was actually fetched + applied.
+  // Distinct from currentPhase: currentPhase is stamped before the fetch/apply
+  // side effects run, so a worker killed between the two leaves this behind —
+  // the mismatch is what tells the next tick to retry the apply instead of
+  // treating the phase as already handled. Absent (undefined) for state
+  // persisted by an older engine version; treated as "never applied".
+  lastAppliedPhase?: string
 }
 
 // Inputs the driver feeds the pure trigger evaluator. `now` and
@@ -484,7 +491,20 @@ export class AutorunnerDriver {
 
     const studyId = await this.deps.getStudyId()
     const state = await this.ensureState(config, studyId)
+    await this.repairStrandedApply(config, state)
     await this.advanceFrom(config, state)
+  }
+
+  // A worker killed between enterPhase's writeState and its fetch/apply left
+  // currentPhase advanced but lastAppliedPhase behind. advanceFrom only acts
+  // when the target phase differs from currentPhase, so without this repair
+  // the stranded phase's config would never be (re)applied.
+  private async repairStrandedApply(config: AutorunnerConfig, state: AutorunnerState): Promise<void> {
+    if (state.lastAppliedPhase === state.currentPhase) return
+    const phase = config.phases.find((p) => p.phase === state.currentPhase)
+    if (phase === undefined) return
+    const enteredAt = state.phaseEnteredAt[state.currentPhase] ?? this.deps.now()
+    await this.enterPhase(state, phase, state.currentPhase, enteredAt, { emitEvent: false })
   }
 
   // Load the owned state, initializing it on first run and re-initializing it
@@ -553,28 +573,33 @@ export class AutorunnerDriver {
   // Entering a phase: pin the randomized arm if this is that phase (once, never
   // re-rolled), fetch the phase's config artifact, apply it, persist state, and
   // emit the transition event. Re-applying a phase config is idempotent.
+  //
+  // Persisting state happens BEFORE the fetch/apply side effects, so a worker
+  // kill between the two leaves currentPhase advanced but lastAppliedPhase
+  // behind — repairStrandedApply detects that mismatch on the next tick and
+  // calls back in here (with emitEvent: false, since "from" is meaningless for
+  // a retry) to finish the apply that never happened.
   private async enterPhase(
     state: AutorunnerState,
     phase: Phase,
     from: string,
     enteredAt: number,
+    options: { emitEvent: boolean } = { emitEvent: true },
   ): Promise<void> {
     const conditionId = this.resolveConditionId(phase, state)
     state.pinnedCondition = phase.conditionIds !== undefined ? conditionId : state.pinnedCondition
-
-    // Persist owned state BEFORE the fetch/apply side effects, so a worker kill
-    // mid-apply leaves the state advanced (idempotent re-apply on next tick)
-    // rather than stranded on the old phase.
     await this.deps.writeState(state)
 
     const fetched = await this.deps.fetchPhaseConfig(state.study_id, conditionId)
     if (fetched !== null) {
       await this.deps.applyPhaseConfig(fetched)
+      state.lastAppliedPhase = phase.phase
+      await this.deps.writeState(state)
     } else {
       console.warn(`[rex-autorunner] phase "${phase.phase}" config fetch failed for condition "${conditionId}"`)
     }
 
-    if (this.deps.emitPhaseEntered) {
+    if (options.emitEvent && this.deps.emitPhaseEntered) {
       await this.deps.emitPhaseEntered({
         from,
         to: phase.phase,
