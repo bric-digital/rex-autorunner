@@ -48,10 +48,13 @@ export type TriggerMode = 'any' | 'all'
 
 // A single lifecycle phase. Either `conditionId` (fixed) or `conditionIds`
 // (the one randomized arm) is set, never both — enforced by the validator.
+// `forcedCondition` is a testing-only override of the randomized phase's roll
+// (see resolveConditionId); it is only ever set alongside `conditionIds`.
 export interface Phase {
   phase: string
   conditionId?: ConditionId
   conditionIds?: Array<ConditionId | WeightedCondition>
+  forcedCondition?: ConditionId
   triggerMode: TriggerMode
   triggers: Trigger[]
 }
@@ -171,6 +174,12 @@ export function parseAutorunnerConfig(raw: unknown): ParseResult {
       continue
     }
 
+    const hasForced = entry.forced_condition !== undefined
+    if (hasForced && hasSingular) {
+      errors.push(`phase "${label}" has forced_condition but is not the randomized (condition_ids) phase`)
+      continue
+    }
+
     const phase: Phase = {
       phase: label,
       triggerMode: entry.trigger_mode === 'all' ? 'all' : 'any',
@@ -186,6 +195,17 @@ export function parseAutorunnerConfig(raw: unknown): ParseResult {
       const parsed = parseConditionIds(entry.condition_ids, label, errors)
       if (parsed === null) continue
       phase.conditionIds = parsed
+
+      if (hasForced) {
+        const forced = String(entry.forced_condition)
+        const known = parsed.some((c) => (typeof c === 'string' ? c : c.id) === forced)
+        if (!known) {
+          errors.push(`phase "${label}" forced_condition "${forced}" is not one of its condition_ids`)
+          continue
+        }
+        phase.forcedCondition = forced
+        warnings.push(`phase "${label}" has forced_condition "${forced}" set — testing override, remove before real participants enroll`)
+      }
     }
 
     phases.push(phase)
@@ -347,6 +367,15 @@ export function furthestReachablePhase(config: AutorunnerConfig, context: CatchU
       dataPushComplete: context.dataPushComplete,
     })
     if (!satisfied) break
+
+    // The randomized phase is only ever pinned by enterPhase, which the walk
+    // never calls for phases it steps OVER (only the final landed-on phase is
+    // entered). Stepping past it here — even though its own advance is
+    // satisfied — would strand it unpinned forever. Stop the walk here
+    // instead: land ON it now, let the next tick's enterPhase pin it, then
+    // catch up further from there. Does not apply to currentIndex === index
+    // (we are leaving the CURRENT phase, already pinned on a prior entry).
+    if (phase.conditionIds !== undefined && currentIndex !== index) break
 
     // We can only assume the next phase's entry time for a pure `timer`
     // advance (entry = enteredAt + duration). If a non-timer trigger (e.g.
@@ -611,10 +640,12 @@ export class AutorunnerDriver {
   }
 
   // The condition id for a phase: the fixed condition_id, or — for the one
-  // randomized phase — the already-pinned choice, or a fresh pin rolled once.
+  // randomized phase — the already-pinned choice, or a fresh pin (forced by
+  // config if `forcedCondition` is set, otherwise rolled via rng).
   private resolveConditionId(phase: Phase, state: AutorunnerState): ConditionId {
     if (phase.conditionIds !== undefined) {
       if (state.pinnedCondition !== null) return state.pinnedCondition
+      if (phase.forcedCondition !== undefined) return phase.forcedCondition
       return pickCondition(phase.conditionIds, this.deps.rng)
     }
     return phase.conditionId!

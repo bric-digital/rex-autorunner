@@ -112,6 +112,111 @@ test('randomized arm is pinned once and never re-rolled on later ticks', async (
 })
 
 // -------------------------------------------------------------------------
+// forced_condition: deterministic arm for testing
+// -------------------------------------------------------------------------
+
+test('forced_condition pins the forced arm without consulting rng', async () => {
+  const h = new Harness()
+  const enrollment = h.now - 2 * DAY_MS // past onboarding's 1-day timer
+  // rng set to what would pick arm-a if consulted; forced_condition must win.
+  h.rngValue = 0.0
+  const driver = new AutorunnerDriver(h.deps({
+    getEnrollmentTime: async () => enrollment,
+    getAutorunnerBlock: async () => ({
+      ...AUTORUNNER_BLOCK,
+      phases: AUTORUNNER_BLOCK.phases.map((p) =>
+        p.phase === 'arm' ? { ...p, forced_condition: 'arm-b' } : p,
+      ),
+    }),
+  }))
+
+  await driver.tick()
+
+  const state = h.storage.state as AutorunnerState
+  assert.equal(state.currentPhase, 'arm')
+  assert.equal(state.pinnedCondition, 'arm-b', 'forced_condition must win over rng')
+  assert.equal(h.applied[h.applied.length - 1], 'cfg-arm-b')
+})
+
+test('forced_condition only affects the initial pin, not later ticks (state stays authoritative)', async () => {
+  const h = new Harness()
+  // Already pinned to arm-a from a prior tick, before forced_condition existed
+  // in the config (or before it changed) — the central invariant says state,
+  // not config, drives progress; a later config edit must not re-pin.
+  h.storage.state = {
+    study_id: 'STUDY_FOO',
+    currentPhase: 'arm',
+    phaseEnteredAt: { onboarding: h.now - 8 * DAY_MS, arm: h.now - 1000 },
+    pinnedCondition: 'arm-a',
+  } satisfies AutorunnerState
+  const driver = new AutorunnerDriver(h.deps({
+    getAutorunnerBlock: async () => ({
+      ...AUTORUNNER_BLOCK,
+      phases: AUTORUNNER_BLOCK.phases.map((p) =>
+        p.phase === 'arm' ? { ...p, forced_condition: 'arm-b' } : p,
+      ),
+    }),
+  }))
+
+  await driver.tick()
+
+  const state = h.storage.state as AutorunnerState
+  assert.equal(state.pinnedCondition, 'arm-a', 'existing pin must not be overridden by a later forced_condition')
+})
+
+// -------------------------------------------------------------------------
+// Catch-up must not skip past the randomized phase unpinned
+// -------------------------------------------------------------------------
+
+const FAST_RANDOMIZED_BLOCK = {
+  autorunner_version: 1,
+  phases: [
+    { phase: 'p0', condition_id: 'c0', triggers: [{ type: 'timer', duration_seconds: 60 }] },
+    { phase: 'arm', condition_ids: ['arm-a', 'arm-b'], triggers: [{ type: 'timer', duration_seconds: 60 }] },
+    { phase: 'p2', condition_id: 'c2', triggers: [] },
+  ],
+}
+
+test('a tick whose elapsed time satisfies both p0 and arm lands on arm, pinned, not p2', async () => {
+  const h = new Harness()
+  h.storage.state = {
+    study_id: 'STUDY_FOO',
+    currentPhase: 'p0',
+    phaseEnteredAt: { p0: h.now - 180_000 }, // 3 minutes elapsed; both 60s timers satisfied
+    pinnedCondition: null,
+  } satisfies AutorunnerState
+  const driver = new AutorunnerDriver(h.deps({ getAutorunnerBlock: async () => FAST_RANDOMIZED_BLOCK }))
+
+  await driver.tick()
+
+  const state = h.storage.state as AutorunnerState
+  assert.equal(state.currentPhase, 'arm', 'must stop ON arm, not skip past it to p2')
+  assert.ok(state.pinnedCondition === 'arm-a' || state.pinnedCondition === 'arm-b', 'arm must be pinned')
+  assert.equal(h.applied[h.applied.length - 1], `cfg-${state.pinnedCondition}`)
+})
+
+test('the following tick advances past the now-pinned arm normally (one tick of latency, not a stall)', async () => {
+  const h = new Harness()
+  h.storage.state = {
+    study_id: 'STUDY_FOO',
+    currentPhase: 'p0',
+    phaseEnteredAt: { p0: h.now - 180_000 },
+    pinnedCondition: null,
+  } satisfies AutorunnerState
+  const driver = new AutorunnerDriver(h.deps({ getAutorunnerBlock: async () => FAST_RANDOMIZED_BLOCK }))
+
+  await driver.tick() // lands on arm, pins it
+  const armEntered = (h.storage.state as AutorunnerState).phaseEnteredAt.arm
+  assert.equal(typeof armEntered, 'number')
+
+  h.now = armEntered! + 61_000 // arm's own 60s timer now satisfied from its real entry time
+  await driver.tick()
+
+  const state = h.storage.state as AutorunnerState
+  assert.equal(state.currentPhase, 'p2', 'second tick advances past the pinned arm as normal')
+})
+
+// -------------------------------------------------------------------------
 // Adversarial MV3 lifecycle: cold worker start mid-sequence
 // -------------------------------------------------------------------------
 

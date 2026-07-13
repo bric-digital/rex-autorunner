@@ -97,6 +97,39 @@ test('validator: warns (not errors) on two phases sharing a condition_id', () =>
   assert.ok(warnings.some((w) => /condition_id/.test(w)))
 })
 
+test('validator: forced_condition on the randomized phase parses into phase.forcedCondition', () => {
+  const { config, errors } = parseAutorunnerConfig({
+    phases: [{ phase: 'arm', condition_ids: ['a', 'b'], forced_condition: 'b', triggers: [] }],
+  })
+  assert.equal(errors.length, 0)
+  assert.equal(config!.phases[0].forcedCondition, 'b')
+})
+
+test('validator: rejects forced_condition on a fixed condition_id phase', () => {
+  const { config, errors } = parseAutorunnerConfig({
+    phases: [{ phase: 'p', condition_id: 'c', forced_condition: 'c', triggers: [] }],
+  })
+  assert.equal(config, null)
+  assert.ok(errors.some((e) => /forced_condition/.test(e)))
+})
+
+test('validator: rejects a forced_condition not present in condition_ids', () => {
+  const { config, errors } = parseAutorunnerConfig({
+    phases: [{ phase: 'arm', condition_ids: ['a', 'b'], forced_condition: 'nope', triggers: [] }],
+  })
+  assert.equal(config, null)
+  assert.ok(errors.some((e) => /forced_condition/.test(e)))
+})
+
+test('validator: a valid forced_condition warns rather than errors', () => {
+  const { config, errors, warnings } = parseAutorunnerConfig({
+    phases: [{ phase: 'arm', condition_ids: ['a', 'b'], forced_condition: 'a', triggers: [] }],
+  })
+  assert.equal(errors.length, 0)
+  assert.ok(config)
+  assert.ok(warnings.some((w) => /forced_condition/.test(w)))
+})
+
 test('validator: missing/invalid block disables the engine without throwing', () => {
   for (const bad of [null, undefined, {}, { phases: 'nope' }, { phases: [] }]) {
     const result = parseAutorunnerConfig(bad)
@@ -315,4 +348,49 @@ test('catch-up: terminal phase stays terminal', () => {
     dataPushComplete: true,
   })
   assert.equal(target, 'p3')
+})
+
+// -------------------------------------------------------------------------
+// Catch-up must never skip PAST the randomized phase unpinned (it may land
+// on it, but the walk must not step beyond it in the same tick).
+// -------------------------------------------------------------------------
+
+const RANDOMIZED_MIDWALK_PHASES = [
+  { phase: 'p0', condition_id: 'c0', triggers: [{ type: 'timer', duration_seconds: HOUR }] },
+  { phase: 'arm', condition_ids: ['a', 'b'], triggers: [{ type: 'timer', duration_seconds: HOUR }] },
+  { phase: 'p2', condition_id: 'c2', triggers: [] },
+]
+
+function randomizedMidwalkConfig() {
+  const { config } = parseAutorunnerConfig({ phases: RANDOMIZED_MIDWALK_PHASES })
+  assert.ok(config)
+  return config!
+}
+
+test('catch-up: stops ON the randomized phase even though its own timer is also already satisfied', () => {
+  const config = randomizedMidwalkConfig()
+  // Both p0's and arm's 1-hour timers are satisfied by 3 hours elapsed — the
+  // old behavior would walk straight through arm to the terminal p2. The walk
+  // must land on arm instead, so the next tick's enterPhase can pin it.
+  const target = furthestReachablePhase(config, {
+    currentPhase: 'p0',
+    phaseEnteredAt: { p0: 0 },
+    now: 3 * HOUR * 1000,
+    dataPushComplete: false,
+  })
+  assert.equal(target, 'arm')
+})
+
+test('catch-up: a currentPhase already ON the randomized phase still catches up normally past it', () => {
+  const config = randomizedMidwalkConfig()
+  // Once arm has actually been entered (and thus pinned by enterPhase on a
+  // prior tick), further catch-up past it into p2 is unaffected — the
+  // mandatory stop only applies to WALKING INTO/THROUGH arm, not leaving it.
+  const target = furthestReachablePhase(config, {
+    currentPhase: 'arm',
+    phaseEnteredAt: { p0: 0, arm: HOUR * 1000 },
+    now: HOUR * 1000 + HOUR * 1000,
+    dataPushComplete: false,
+  })
+  assert.equal(target, 'p2')
 })
