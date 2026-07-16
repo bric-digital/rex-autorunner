@@ -7,7 +7,7 @@ import {
   isAdvanceSatisfied,
   pickCondition,
   furthestReachablePhase,
-} from './autorunner.mts'
+} from '../../src/service-worker.mts'
 
 // A deterministic rng that walks a fixed sequence of [0,1) values.
 function seededRng(values: number[]): () => number {

@@ -8,7 +8,6 @@
   ],
   "author": "Behavioral Research Innovation Center",
   "type": "module",
-  "main": "src/autorunner.mts",
   "homepage": "https://github.com/bric-digital/rex-autorunner",
   "bugs": {
     "url": "https://github.com/bric-digital/rex-autorunner/issues"
@@ -18,13 +17,13 @@
     "url": "git+https://github.com/bric-digital/rex-autorunner.git"
   },
   "exports": {
-    ".": "./src/autorunner.mts",
-    "./autorunner": "./src/autorunner.mts"
+    "./service-worker": "./src/service-worker.mts"
   },
   "scripts": {
     "build": "tsc --noEmit",
     "lint": "eslint src",
-    "test": "node --test --experimental-strip-types src/*.spec.mts"
+    "test": "node --test --experimental-strip-types tests/specs/*.spec.mts",
+    "test:unit": "node --test --experimental-strip-types tests/specs/*.spec.mts"
   },
   "dependencies": {
     "@bric/rex-core": "github:bric-digital/rex-core",

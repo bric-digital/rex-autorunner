@@ -2,7 +2,7 @@
 //
 // This module is a single source file on purpose: consumers compile the raw
 // `.mts` through their own toolchain, and a cross-file relative import (e.g.
-// `./autorunner.mts`) trips consumers that lack `allowImportingTsExtensions`
+// `./types.mts`) trips consumers that lack `allowImportingTsExtensions`
 // (TS5097). Keeping everything in one file sidesteps that and matches how the
 // sibling rex-* modules are structured (single-file entry points).
 //

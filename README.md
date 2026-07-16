@@ -8,14 +8,16 @@ shape is hardcoded, so one engine serves multiple studies.
 
 ## Layout
 
-- `src/autorunner.mts` — **pure core** (parser/validator, trigger evaluator,
-  assignment, catch-up). No `chrome.*`. This is what the adversarial tests hit.
-- `src/autorunner-driver.mts` — **thin SW driver**. Reads config + owned state,
-  computes the furthest reachable phase each tick, applies the phase config, and
-  persists progress. All outside contact is through injected callbacks
-  (`AutorunnerDriverDeps`) — the module carries no consumer specifics (study
-  ids, condition ids, spider event names, URL shapes are all inputs).
-- `src/types.mts` — the data model.
+- `src/service-worker.mts` — the whole module (single file, service-worker
+  context; import as `@bric/rex-autorunner/service-worker`). Two layers:
+  - **pure core** (data model, parser/validator, trigger evaluator, assignment,
+    catch-up). No `chrome.*`. This is what the adversarial tests hit.
+  - **thin SW driver** (`AutorunnerDriver`). Reads config + owned state,
+    computes the furthest reachable phase each tick, applies the phase config,
+    and persists progress. All outside contact is through injected callbacks
+    (`AutorunnerDriverDeps`) — the module carries no consumer specifics (study
+    ids, condition ids, spider event names, URL shapes are all inputs).
+- `tests/specs/` — node test-runner specs.
 
 ## The config stanza
 
@@ -67,7 +69,7 @@ and never strands.
 
 ```
 npm run lint
-npm test          # node --test --experimental-strip-types src/*.spec.mts
+npm test          # node --test --experimental-strip-types tests/specs/*.spec.mts
 npm run build     # tsc --noEmit (strict, exactOptionalPropertyTypes)
 ```
 
