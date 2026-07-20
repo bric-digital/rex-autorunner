@@ -138,6 +138,54 @@ test('validator: missing/invalid block disables the engine without throwing', ()
   }
 })
 
+test('validator: a non-numeric duration_seconds is a parse error, not an instant timer', () => {
+  const { config, errors } = parseAutorunnerConfig({
+    phases: [{ phase: 'p', condition_id: 'c', triggers: [{ type: 'timer', duration_seconds: '7 days' }] }],
+  })
+  assert.equal(config, null)
+  assert.ok(errors.some((e) => /duration_seconds/.test(e)))
+})
+
+test('validator: a negative duration_seconds is a parse error', () => {
+  const { config, errors } = parseAutorunnerConfig({
+    phases: [{ phase: 'p', condition_id: 'c', triggers: [{ type: 'timer', duration_seconds: -60 }] }],
+  })
+  assert.equal(config, null)
+  assert.ok(errors.some((e) => /duration_seconds/.test(e)))
+})
+
+test('validator: a weighted condition_ids entry missing its id is a parse error', () => {
+  const { config, errors } = parseAutorunnerConfig({
+    phases: [{ phase: 'arm', condition_ids: [{ weight: 3 }, { id: 'b', weight: 1 }], triggers: [] }],
+  })
+  assert.equal(config, null)
+  assert.ok(errors.some((e) => /condition_ids/.test(e)))
+})
+
+test('validator: a missing triggers key is a parse error (terminal must be an explicit [])', () => {
+  const { config, errors } = parseAutorunnerConfig({
+    phases: [{ phase: 'p', condition_id: 'c' }],
+  })
+  assert.equal(config, null)
+  assert.ok(errors.some((e) => /triggers/.test(e)))
+})
+
+test('validator: a non-array triggers value is a parse error', () => {
+  const { config, errors } = parseAutorunnerConfig({
+    phases: [{ phase: 'p', condition_id: 'c', triggers: { type: 'timer', duration_seconds: DAY } }],
+  })
+  assert.equal(config, null)
+  assert.ok(errors.some((e) => /triggers/.test(e)))
+})
+
+test('validator: a trigger entry without a string type is a parse error', () => {
+  const { config, errors } = parseAutorunnerConfig({
+    phases: [{ phase: 'p', condition_id: 'c', triggers: [{ duration_seconds: DAY }] }],
+  })
+  assert.equal(config, null)
+  assert.ok(errors.some((e) => /trigger/.test(e)))
+})
+
 // -------------------------------------------------------------------------
 // Trigger evaluator
 // -------------------------------------------------------------------------

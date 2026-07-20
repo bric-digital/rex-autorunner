@@ -180,10 +180,13 @@ export function parseAutorunnerConfig(raw: unknown): ParseResult {
       continue
     }
 
+    const triggers = parseTriggers(entry.triggers, label, errors)
+    if (triggers === null) continue
+
     const phase: Phase = {
       phase: label,
       triggerMode: entry.trigger_mode === 'all' ? 'all' : 'any',
-      triggers: parseTriggers(entry.triggers),
+      triggers,
     }
 
     if (hasSingular) {
@@ -229,16 +232,34 @@ export function parseAutorunnerConfig(raw: unknown): ParseResult {
   return { config, errors, warnings }
 }
 
-function parseTriggers(raw: unknown): Trigger[] {
-  if (!Array.isArray(raw)) return []
+// Malformed trigger input is a parse error, never a silent coercion: a typo'd
+// timer that coerced to duration 0 would advance the phase instantly, and a
+// missing/mistyped `triggers` key that coerced to [] would silently make the
+// phase terminal — both fail forward when the engine's promise is to fail
+// safe. Terminal phases must therefore say `"triggers": []` explicitly.
+function parseTriggers(raw: unknown, label: string, errors: string[]): Trigger[] | null {
+  if (!Array.isArray(raw)) {
+    errors.push(`phase "${label}" triggers must be an array (use [] for a terminal phase)`)
+    return null
+  }
   const triggers: Trigger[] = []
   for (const entry of raw) {
-    if (entry === null || typeof entry !== 'object') continue
+    if (entry === null || typeof entry !== 'object') {
+      errors.push(`phase "${label}" has a non-object trigger entry`)
+      return null
+    }
     const type = (entry as { type?: unknown }).type
-    if (typeof type !== 'string') continue
+    if (typeof type !== 'string') {
+      errors.push(`phase "${label}" has a trigger entry without a string type`)
+      return null
+    }
     if (type === 'timer') {
-      const duration = Number((entry as { duration_seconds?: unknown }).duration_seconds)
-      triggers.push({ type: 'timer', duration_seconds: Number.isFinite(duration) ? duration : 0 })
+      const duration = (entry as { duration_seconds?: unknown }).duration_seconds
+      if (typeof duration !== 'number' || !Number.isFinite(duration) || duration < 0) {
+        errors.push(`phase "${label}" timer duration_seconds must be a non-negative number, got ${String(duration)}`)
+        return null
+      }
+      triggers.push({ type: 'timer', duration_seconds: duration })
     } else if (type === 'data-push-complete') {
       triggers.push({ type: 'data-push-complete' })
     } else {
@@ -263,6 +284,12 @@ function parseConditionIds(
       out.push(String(item))
     } else if (item !== null && typeof item === 'object') {
       const id = (item as { id?: unknown }).id
+      // Without this check a weighted entry missing its id would silently
+      // become the literal condition "undefined".
+      if (typeof id !== 'string' && typeof id !== 'number') {
+        errors.push(`phase "${label}" has a weighted condition_ids entry without an id`)
+        return null
+      }
       const weight = Number((item as { weight?: unknown }).weight)
       out.push({ id: String(id), weight: Number.isFinite(weight) && weight > 0 ? weight : 1 })
     } else {
@@ -372,8 +399,8 @@ export function furthestReachablePhase(config: AutorunnerConfig, context: CatchU
     // never calls for phases it steps OVER (only the final landed-on phase is
     // entered). Stepping past it here — even though its own advance is
     // satisfied — would strand it unpinned forever. Stop the walk here
-    // instead: land ON it now, let the next tick's enterPhase pin it, then
-    // catch up further from there. Does not apply to currentIndex === index
+    // instead: land ON it (enterPhase pins it this tick) and catch up further
+    // from there on the next tick. Does not apply to currentIndex === index
     // (we are leaving the CURRENT phase, already pinned on a prior entry).
     if (phase.conditionIds !== undefined && currentIndex !== index) break
 
@@ -464,8 +491,10 @@ export interface AutorunnerDriverDeps {
   // consumer owns the URL shape and returns the parsed config (or null on
   // failure).
   fetchPhaseConfig: (studyId: string, conditionId: ConditionId) => Promise<{ name?: unknown; [key: string]: unknown } | null>
-  // Apply a fetched phase config as the active configuration (updateConfiguration
-  // full-replace + refreshConfiguration on the consumer side).
+  // Apply a fetched phase config as the active configuration. On the consumer
+  // side this is a full-replace via rex-core updateConfiguration — NOT
+  // refreshConfiguration, which would re-pull configuration_url and clobber
+  // the phase config just applied.
   applyPhaseConfig: (config: { [key: string]: unknown }) => Promise<void>
 
   // Whether the terminal data-push completion set is satisfied. The consumer
