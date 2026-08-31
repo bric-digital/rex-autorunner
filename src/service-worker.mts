@@ -502,6 +502,15 @@ export interface AutorunnerDriverDeps {
   // to this boolean so the module never hardcodes the consumer's spider names.
   isDataPushComplete: () => Promise<boolean>
 
+  // An assignment of record made OUTSIDE the engine (e.g. a consent-time roll
+  // the panel already keys on). Consulted once, when the randomized phase
+  // needs a fresh pin: an existing pin always wins, then forcedCondition (the
+  // loudly-warned testing override), then a non-null seed, then the rng roll.
+  // A seed missing from the phase's condition_ids is honored with a warning —
+  // re-rolling would silently break the assignment of record, whereas the
+  // resulting fetch failures are visible and fail-safe. Optional.
+  getConditionSeed?: () => Promise<ConditionId | null>
+
   // Emit a record-of-transition event (autorunner-phase-entered). Optional.
   emitPhaseEntered?: (event: PhaseEnteredEvent) => Promise<void>
 
@@ -644,7 +653,7 @@ export class AutorunnerDriver {
     enteredAt: number,
     options: { emitEvent: boolean } = { emitEvent: true },
   ): Promise<void> {
-    const conditionId = this.resolveConditionId(phase, state)
+    const conditionId = await this.resolveConditionId(phase, state)
     state.pinnedCondition = phase.conditionIds !== undefined ? conditionId : state.pinnedCondition
     await this.deps.writeState(state)
 
@@ -670,11 +679,20 @@ export class AutorunnerDriver {
 
   // The condition id for a phase: the fixed condition_id, or — for the one
   // randomized phase — the already-pinned choice, or a fresh pin (forced by
-  // config if `forcedCondition` is set, otherwise rolled via rng).
-  private resolveConditionId(phase: Phase, state: AutorunnerState): ConditionId {
+  // config if `forcedCondition` is set, else the consumer's getConditionSeed
+  // assignment of record, otherwise rolled via rng).
+  private async resolveConditionId(phase: Phase, state: AutorunnerState): Promise<ConditionId> {
     if (phase.conditionIds !== undefined) {
       if (state.pinnedCondition !== null) return state.pinnedCondition
       if (phase.forcedCondition !== undefined) return phase.forcedCondition
+      const seed = this.deps.getConditionSeed === undefined ? null : await this.deps.getConditionSeed()
+      if (seed !== null && seed.length > 0) {
+        const known = phase.conditionIds.some((c) => (typeof c === 'string' ? c : c.id) === seed)
+        if (!known) {
+          console.warn(`[rex-autorunner] condition seed "${seed}" is not among phase "${phase.phase}" condition_ids; honoring it anyway`)
+        }
+        return seed
+      }
       return pickCondition(phase.conditionIds, this.deps.rng)
     }
     return phase.conditionId!

@@ -387,3 +387,91 @@ test('cold worker start after kill-mid-apply retries the stranded phase config',
   )
   assert.equal(h.fetchCalls[h.fetchCalls.length - 1]?.conditionId, 'observation')
 })
+
+// -------------------------------------------------------------------------
+// getConditionSeed: an assignment of record made outside the engine.
+//
+// A study where the randomized arm is phases[0]. Fresh
+// state reaches the roll on the very first enterPhase, before any
+// consumer-side write can intervene — the 2026-08-28 field double-assignment
+// (consent reported one arm, the engine delivered another). The seed dep is
+// the explicit channel for the consent-time roll.
+// -------------------------------------------------------------------------
+
+const ARM_FIRST_BLOCK = {
+  autorunner_version: 1,
+  phases: [
+    { phase: 'arm', condition_ids: ['1', '2'], triggers: [{ type: 'timer', duration_seconds: 14 * DAY }] },
+    { phase: 'offboarding', condition_id: 'offboarding', triggers: [] },
+  ],
+}
+
+test('fresh state pins the getConditionSeed value for a randomized phases[0], never rolling', async () => {
+  const h = new Harness()
+  h.rngValue = 0.99 // a roll would land on '2'
+  const driver = new AutorunnerDriver(h.deps({
+    getAutorunnerBlock: async () => ARM_FIRST_BLOCK,
+    getConditionSeed: async () => '1',
+  }))
+
+  await driver.tick()
+
+  const state = h.storage.state as AutorunnerState
+  assert.equal(state.pinnedCondition, '1', 'the seed is the assignment of record; the engine must not roll')
+  assert.equal(h.fetchCalls[0].conditionId, '1')
+  assert.equal(h.emitted[0].condition_id, '1')
+})
+
+test('an existing pin wins: the repair path never consults the seed', async () => {
+  const h = new Harness()
+  // Stranded apply: currentPhase advanced, lastAppliedPhase absent, pin set.
+  h.storage.state = {
+    study_id: 'STUDY_FOO',
+    currentPhase: 'arm',
+    phaseEnteredAt: { arm: h.now - 1000 },
+    pinnedCondition: '2',
+  } satisfies AutorunnerState
+  let seedCalls = 0
+  const driver = new AutorunnerDriver(h.deps({
+    getAutorunnerBlock: async () => ARM_FIRST_BLOCK,
+    getConditionSeed: async () => { seedCalls += 1; return '1' },
+  }))
+
+  await driver.tick()
+
+  assert.equal(h.fetchCalls[0].conditionId, '2')
+  assert.equal((h.storage.state as AutorunnerState).pinnedCondition, '2')
+  assert.equal(seedCalls, 0, 'a pinned arm must never consult the seed')
+})
+
+test('a null seed falls through to the rng roll', async () => {
+  const h = new Harness()
+  h.rngValue = 0.99
+  const driver = new AutorunnerDriver(h.deps({
+    getAutorunnerBlock: async () => ARM_FIRST_BLOCK,
+    getConditionSeed: async () => null,
+  }))
+
+  await driver.tick()
+
+  assert.equal((h.storage.state as AutorunnerState).pinnedCondition, '2')
+})
+
+test('forced_condition (testing override) beats the seed', async () => {
+  const h = new Harness()
+  const forcedBlock = {
+    autorunner_version: 1,
+    phases: [
+      { phase: 'arm', condition_ids: ['1', '2'], forced_condition: '2', triggers: [{ type: 'timer', duration_seconds: 14 * DAY }] },
+      { phase: 'offboarding', condition_id: 'offboarding', triggers: [] },
+    ],
+  }
+  const driver = new AutorunnerDriver(h.deps({
+    getAutorunnerBlock: async () => forcedBlock,
+    getConditionSeed: async () => '1',
+  }))
+
+  await driver.tick()
+
+  assert.equal((h.storage.state as AutorunnerState).pinnedCondition, '2')
+})
