@@ -29,7 +29,7 @@ Two layers live in `src/service-worker.mts`:
 
 ```jsonc
 // package.json
-"@bric/rex-autorunner": "github:bric-digital/rex-autorunner#v0.4.0"
+"@bric/rex-autorunner": "github:bric-digital/rex-autorunner#v0.5.0"
 ```
 
 Source ships as raw `.mts`; your toolchain compiles it. Pin a tag, not `#main`.
@@ -107,6 +107,14 @@ const deps: AutorunnerDriverDeps = {
   // Map YOUR completion-event set to one boolean. The module never hardcodes
   // your spider names — you decide what "data has drained" means.
   isDataPushComplete: async () => allExpectedCompletionEventsPresent(),
+
+  // Optional: an assignment of record made outside the engine (e.g. a
+  // consent-time roll your panel already keys on). Consulted when the
+  // randomized phase needs a fresh pin — an existing pin always wins, then
+  // the config's forced_condition testing override, then a non-null seed,
+  // then the rng roll. Without this, the engine rolls its own arm, which can
+  // silently disagree with an assignment you already reported elsewhere.
+  getConditionSeed: async () => readConsentRoll(),
 
   // Optional record-of-transition hook (e.g. emit a pdk app-event).
   emitPhaseEntered: async (event) => emitAppEvent('autorunner-phase-entered', event),

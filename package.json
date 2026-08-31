@@ -1,6 +1,6 @@
 {
   "name": "@bric/rex-autorunner",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "REX module: config-driven study lifecycle engine (phase autorunner).",
   "keywords": [
     "extension",
