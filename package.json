@@ -1,6 +1,6 @@
 {
   "name": "@bric/rex-autorunner",
-  "version": "0.5.1",
+  "version": "1.0.0",
   "description": "REX module: config-driven study lifecycle engine (phase autorunner).",
   "keywords": [
     "extension",
@@ -27,7 +27,7 @@
     "release:tag": "node scripts/tag-release.mjs"
   },
   "dependencies": {
-    "@bric/rex-core": "github:bric-digital/rex-core#v0.1.0",
+    "@bric/rex-core": "github:bric-digital/rex-core#messaging-refactor",
     "@types/node": "^25.6.0"
   }
 }

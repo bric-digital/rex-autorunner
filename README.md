@@ -1,6 +1,6 @@
 # @bric/rex-autorunner
 
-Current release: `v0.5.1`. Versions follow rex-core's rule: [RELEASING.md](https://github.com/bric-digital/rex-core/blob/main/RELEASING.md).
+Current release: `v1.0.0`. Versions follow rex-core's rule: [RELEASING.md](https://github.com/bric-digital/rex-core/blob/main/RELEASING.md).
 
 Config-driven study lifecycle engine for REX extensions. A study's lifecycle is
 a flat, ordered list of phases in config; the engine advances a participant
@@ -74,22 +74,26 @@ when `enabled === true` and `undefined` otherwise (see step 2).
 
 `AutorunnerDriverDeps` is the whole contract. Every field is a callback you own.
 Config and identifier access **must** route through rex-core
-(`fetchConfiguration` / `updateConfiguration` / `getIdentifier`) — the module
+(`rexCorePlugin.fetchConfiguration()` / `rexCorePlugin.updateConfiguration()` /
+the `getIdentifier` message). The module
 never reads `REXConfiguration` or `rexIdentifier` from `chrome.storage` itself.
 
 ```ts
+import rexCorePlugin from '@bric/rex-core/service-worker'
+import { DateString, type REXPersistentEventMessage } from '@bric/rex-core/types'
 import { AutorunnerDriver, type AutorunnerDriverDeps } from '@bric/rex-autorunner/service-worker'
 
 const deps: AutorunnerDriverDeps = {
-  // The raw `autorunner` block, pulled via rex-core fetchConfiguration. This
+  // The raw `autorunner` block, pulled via rexCorePlugin.fetchConfiguration(). This
   // is also where your enabled-gate lives: return undefined to stay dormant.
   getAutorunnerBlock: async () => {
-    const block = (await fetchConfiguration())?.autorunner
+    const block = (await rexCorePlugin.fetchConfiguration())?.autorunner
     return block?.enabled === true ? block : undefined
   },
   // Study identity — a change re-initializes the engine at phase[0].
   getStudyId:         async () => readStudyId(),
   // phases[0] anchors here (enrollment), falling back to install, then now.
+  // Install time comes from the `installed` field of a getInstallTimestamp reply.
   getEnrollmentTime:  async () => readEnrollmentTimestamp(),
   getInstallTime:     async () => readInstallTime(),
 
@@ -100,11 +104,11 @@ const deps: AutorunnerDriverDeps = {
   writeState: async (state) => writeToStorage(MY_STATE_KEY, state),
 
   // Resolve + apply a phase's config artifact. You own the URL shape and the
-  // "apply" semantics (full-replace via updateConfiguration, NOT
+  // "apply" semantics (full-replace via rexCorePlugin.updateConfiguration, NOT
   // refreshConfiguration — that would re-pull configuration_url and clobber
   // what you just applied).
   fetchPhaseConfig: async (studyId, conditionId) => fetchStudyConditionConfig(studyId, conditionId),
-  applyPhaseConfig: async (config)               => updateConfiguration(config),
+  applyPhaseConfig: async (config)               => rexCorePlugin.updateConfiguration(config),
 
   // Map YOUR completion-event set to one boolean. The module never hardcodes
   // your spider names — you decide what "data has drained" means.
@@ -118,8 +122,17 @@ const deps: AutorunnerDriverDeps = {
   // silently disagree with an assignment you already reported elsewhere.
   getConditionSeed: async () => readConsentRoll(),
 
-  // Optional record-of-transition hook (e.g. emit a pdk app-event).
-  emitPhaseEntered: async (event) => emitAppEvent('autorunner-phase-entered', event),
+  // Optional record-of-transition hook, for example a rex-core persistEvent.
+  emitPhaseEntered: async (event) => {
+    const message: REXPersistentEventMessage = {
+      messageType: 'persistEvent',
+      name: 'autorunner-phase-entered',
+      source: 'rex-autorunner',
+      when: new DateString(new Date()),
+      payload: event,
+    }
+    await new Promise((resolve) => rexCorePlugin.handleMessage(message, null, resolve))
+  },
 
   // Injectable for deterministic tests; in production pass the real ones.
   now: () => Date.now(),
