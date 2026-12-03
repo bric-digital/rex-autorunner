@@ -1,6 +1,6 @@
 {
   "name": "@bric/rex-autorunner",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "REX module: config-driven study lifecycle engine (phase autorunner).",
   "keywords": [
     "extension",
@@ -23,10 +23,11 @@
     "build": "tsc --noEmit",
     "lint": "eslint src",
     "test": "node --test --experimental-strip-types tests/specs/*.spec.mts",
-    "test:unit": "node --test --experimental-strip-types tests/specs/*.spec.mts"
+    "test:unit": "node --test --experimental-strip-types tests/specs/*.spec.mts",
+    "release:tag": "node scripts/tag-release.mjs"
   },
   "dependencies": {
-    "@bric/rex-core": "github:bric-digital/rex-core",
+    "@bric/rex-core": "github:bric-digital/rex-core#v0.1.0",
     "@types/node": "^25.6.0"
   }
 }
