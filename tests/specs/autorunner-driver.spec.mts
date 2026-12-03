@@ -391,7 +391,7 @@ test('cold worker start after kill-mid-apply retries the stranded phase config',
 // -------------------------------------------------------------------------
 // getConditionSeed: an assignment of record made outside the engine.
 //
-// The Keystone main study's shape: the randomized arm IS phases[0]. Fresh
+// A study where the randomized arm is phases[0]. Fresh
 // state reaches the roll on the very first enterPhase, before any
 // consumer-side write can intervene — the 2026-08-28 field double-assignment
 // (consent reported one arm, the engine delivered another). The seed dep is
