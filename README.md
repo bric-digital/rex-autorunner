@@ -1,5 +1,7 @@
 # @bric/rex-autorunner
 
+Current release: `v0.5.1`. Versions follow rex-core's rule: [RELEASING.md](https://github.com/bric-digital/rex-core/blob/main/RELEASING.md).
+
 Config-driven study lifecycle engine for REX extensions. A study's lifecycle is
 a flat, ordered list of phases in config; the engine advances a participant
 through them on the extension side (the extension is authoritative — it owns the
