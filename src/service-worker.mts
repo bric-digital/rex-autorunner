@@ -14,6 +14,8 @@
 //   - The thin AutorunnerDriver at the bottom, whose only outside contact is
 //     the injected AutorunnerDriverDeps callbacks (it never imports chrome.*).
 
+import { sha256 } from '@bric/rex-core/common'
+
 // -------------------------------------------------------------------------
 // Data model
 // -------------------------------------------------------------------------
@@ -356,6 +358,30 @@ export function pickCondition(
   return ids[ids.length - 1]
 }
 
+// The condition for a participant in a randomized phase. The same identifier
+// gets the same condition in a study every time, so a participant who
+// reinstalls returns to their condition. Different studies assign the same
+// identifier independently.
+export async function conditionForParticipant(
+  identifier: string,
+  studyId: string,
+  conditionIds: Array<ConditionId | WeightedCondition>,
+): Promise<ConditionId> {
+  const digest = await sha256(JSON.stringify(['rex-autorunner-condition', studyId, identifier]))
+  const fraction = parseInt(digest.slice(0, 8), 16) / 4294967296
+  return pickCondition(conditionIds, () => fraction)
+}
+
+// The condition a participant gets in the study's randomized phase: the
+// phase's forced_condition when set, otherwise their identifier's condition.
+// Null when the study has no randomized phase.
+export async function participantArm(config: AutorunnerConfig, identifier: string, studyId: string): Promise<ConditionId | null> {
+  const arm = config.phases.find((phase) => phase.conditionIds !== undefined)
+  if (arm === undefined) return null
+  if (arm.forcedCondition !== undefined) return arm.forcedCondition
+  return conditionForParticipant(identifier, studyId, arm.conditionIds!)
+}
+
 // -------------------------------------------------------------------------
 // Catch-up: furthest reachable phase in a single tick.
 // -------------------------------------------------------------------------
@@ -505,11 +531,17 @@ export interface AutorunnerDriverDeps {
   // An assignment of record made OUTSIDE the engine (e.g. a consent-time roll
   // the panel already keys on). Consulted once, when the randomized phase
   // needs a fresh pin: an existing pin always wins, then forcedCondition (the
-  // loudly-warned testing override), then a non-null seed, then the rng roll.
+  // loudly-warned testing override), then a non-null seed, then the
+  // participant's condition, then the rng roll.
   // A seed missing from the phase's condition_ids is honored with a warning —
   // re-rolling would silently break the assignment of record, whereas the
   // resulting fetch failures are visible and fail-safe. Optional.
   getConditionSeed?: () => Promise<ConditionId | null>
+
+  // The participant's identifier, through rex-core getIdentifier. When there is
+  // one, a fresh pin is conditionForParticipant(identifier, study, condition_ids)
+  // rather than an rng roll. Optional.
+  getIdentifier?: () => Promise<string | null>
 
   // Emit a record-of-transition event (autorunner-phase-entered). Optional.
   emitPhaseEntered?: (event: PhaseEnteredEvent) => Promise<void>
@@ -680,7 +712,8 @@ export class AutorunnerDriver {
   // The condition id for a phase: the fixed condition_id, or — for the one
   // randomized phase — the already-pinned choice, or a fresh pin (forced by
   // config if `forcedCondition` is set, else the consumer's getConditionSeed
-  // assignment of record, otherwise rolled via rng).
+  // assignment of record, else the participant's condition from their
+  // identifier, otherwise rolled via rng).
   private async resolveConditionId(phase: Phase, state: AutorunnerState): Promise<ConditionId> {
     if (phase.conditionIds !== undefined) {
       if (state.pinnedCondition !== null) return state.pinnedCondition
@@ -692,6 +725,10 @@ export class AutorunnerDriver {
           console.warn(`[rex-autorunner] condition seed "${seed}" is not among phase "${phase.phase}" condition_ids; honoring it anyway`)
         }
         return seed
+      }
+      const identifier = this.deps.getIdentifier === undefined ? null : await this.deps.getIdentifier()
+      if (identifier !== null && identifier.length > 0) {
+        return conditionForParticipant(identifier, state.study_id, phase.conditionIds)
       }
       return pickCondition(phase.conditionIds, this.deps.rng)
     }

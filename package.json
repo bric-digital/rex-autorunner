@@ -24,7 +24,8 @@
     "lint": "eslint src",
     "test": "node --test --experimental-strip-types tests/specs/*.spec.mts",
     "test:unit": "node --test --experimental-strip-types tests/specs/*.spec.mts",
-    "release:tag": "node scripts/tag-release.mjs"
+    "release:tag": "node scripts/tag-release.mjs",
+    "condition-for-id": "node --experimental-strip-types scripts/condition-for-id.mjs"
   },
   "dependencies": {
     "@bric/rex-core": "github:bric-digital/rex-core#messaging-refactor",

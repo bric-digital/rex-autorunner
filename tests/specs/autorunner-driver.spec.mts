@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { AutorunnerDriver } from '../../src/service-worker.mts'
+import { AutorunnerDriver, conditionForParticipant } from '../../src/service-worker.mts'
 import type { AutorunnerDriverDeps, AutorunnerState } from '../../src/service-worker.mts'
 
 const DAY = 86400
@@ -474,4 +474,40 @@ test('forced_condition (testing override) beats the seed', async () => {
   await driver.tick()
 
   assert.equal((h.storage.state as AutorunnerState).pinnedCondition, '2')
+})
+
+test('with an identifier, the arm pin is the participant condition, so a reinstall gets the same arm', async () => {
+  const expected = await conditionForParticipant('participant-7', 'STUDY_FOO', AUTORUNNER_BLOCK.phases[1].condition_ids!)
+  for (const rngValue of [0.0, 0.99]) {
+    const h = new Harness()
+    h.rngValue = rngValue
+    const driver = new AutorunnerDriver(h.deps({
+      getIdentifier: async () => 'participant-7',
+      getEnrollmentTime: async () => h.now - 2 * DAY_MS,
+    }))
+    await driver.tick()
+    assert.equal((h.storage.state as AutorunnerState).pinnedCondition, expected)
+  }
+})
+
+test('a seed beats the identifier condition', async () => {
+  const h = new Harness()
+  const driver = new AutorunnerDriver(h.deps({
+    getIdentifier: async () => 'participant-7',
+    getConditionSeed: async () => 'arm-b',
+    getEnrollmentTime: async () => h.now - 2 * DAY_MS,
+  }))
+  await driver.tick()
+  assert.equal((h.storage.state as AutorunnerState).pinnedCondition, 'arm-b')
+})
+
+test('without an identifier the arm is rolled', async () => {
+  const h = new Harness()
+  h.rngValue = 0.99
+  const driver = new AutorunnerDriver(h.deps({
+    getIdentifier: async () => null,
+    getEnrollmentTime: async () => h.now - 2 * DAY_MS,
+  }))
+  await driver.tick()
+  assert.equal((h.storage.state as AutorunnerState).pinnedCondition, 'arm-b')
 })

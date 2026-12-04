@@ -118,9 +118,13 @@ const deps: AutorunnerDriverDeps = {
   // consent-time roll your panel already keys on). Consulted when the
   // randomized phase needs a fresh pin — an existing pin always wins, then
   // the config's forced_condition testing override, then a non-null seed,
-  // then the rng roll. Without this, the engine rolls its own arm, which can
-  // silently disagree with an assignment you already reported elsewhere.
+  // then the participant's condition (getIdentifier below), then the rng roll.
   getConditionSeed: async () => readConsentRoll(),
+
+  // Optional: the participant's identifier, through rex-core getIdentifier.
+  // With it, the arm is conditionForParticipant(identifier, study, condition_ids),
+  // so the same participant gets the same arm after a reinstall.
+  getIdentifier: async () => readIdentifierThroughRexCore(),
 
   // Optional record-of-transition hook, for example a rex-core persistEvent.
   emitPhaseEntered: async (event) => {
@@ -192,7 +196,7 @@ maintainer if you want it as a starting point.
 - `condition_id` (singular) is the opaque `condition=` the phase requests.
 - `condition_ids` (plural) marks the **one** randomized phase — pick one
   **once** on entry and pin it, never re-roll. Uniform (`["a","b"]`) or weighted
-  (`[{"id":"a","weight":3}, ...]`).
+  (`[{"id":"a","weight":3}, ...]`). See "Assigning a condition" below.
 - `forced_condition` (only valid alongside `condition_ids`) overrides the roll
   with a fixed arm — **testing only**. It emits a warning and must be removed
   before real participants enroll.
@@ -215,6 +219,30 @@ advances); warnings are advisory. Malformed input is an error, never a
 coercion: a non-numeric or negative `duration_seconds`, a missing/non-array
 `triggers`, a trigger without a string `type`, or a weighted `condition_ids`
 entry without an `id` all disable the engine rather than guessing.
+
+## Assigning a condition
+
+When the driver has the participant's identifier (`getIdentifier`), it assigns
+the arm with `conditionForParticipant(identifier, studyId, condition_ids)`. That
+takes rex-core's `sha256` of the study id and the identifier and maps it onto
+the weighted `condition_ids`. So:
+
+- The same identifier always gets the same condition in a study. A participant
+  who uninstalls and reinstalls the extension, and enters the same identifier,
+  returns to their condition.
+- Across many participants the split follows the weights, as a random roll would.
+- The same identifier is assigned independently in each study.
+- Anyone who has the study id and an identifier can work out that identifier's
+  condition. Do not show participants the study id if that matters for a study.
+
+A consumer that needs the condition before the engine runs, for example to
+report it to a survey panel at consent, calls `conditionForParticipant` with the
+same arguments and gets the same answer.
+
+To find test identifiers for each condition, run
+`npm run condition-for-id -- --study <study id> --conditions <id,id> <identifier>...`
+in this repo. It prints each identifier's condition, or JSON with `--json`.
+Weights are not supported by the command; it treats the conditions as equal.
 
 ## The central invariant
 

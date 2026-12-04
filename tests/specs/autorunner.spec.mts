@@ -6,6 +6,8 @@ import {
   parseAutorunnerConfig,
   isAdvanceSatisfied,
   pickCondition,
+  conditionForParticipant,
+  participantArm,
   furthestReachablePhase,
 } from '../../src/service-worker.mts'
 
@@ -441,4 +443,68 @@ test('catch-up: a currentPhase already ON the randomized phase still catches up 
     dataPushComplete: false,
   })
   assert.equal(target, 'p2')
+})
+
+test('conditionForParticipant gives an identifier the same condition every time in a study', async () => {
+  const ids = ['control', 'treatment']
+  const first = await conditionForParticipant('participant-1', 'study-a', ids)
+  for (let i = 0; i < 5; i++) {
+    assert.equal(await conditionForParticipant('participant-1', 'study-a', ids), first)
+  }
+})
+
+test('conditionForParticipant spreads identifiers evenly across equal conditions', async () => {
+  const counts: { [id: string]: number } = { control: 0, treatment: 0 }
+  for (let i = 0; i < 1000; i++) {
+    counts[await conditionForParticipant(`participant-${i}`, 'study-a', ['control', 'treatment'])] += 1
+  }
+  assert.ok(counts.control > 440 && counts.treatment > 440, JSON.stringify(counts))
+})
+
+test('conditionForParticipant follows condition weights', async () => {
+  const counts: { [id: string]: number } = { rare: 0, common: 0 }
+  const ids = [{ id: 'rare', weight: 1 }, { id: 'common', weight: 3 }]
+  for (let i = 0; i < 2000; i++) {
+    counts[await conditionForParticipant(`participant-${i}`, 'study-a', ids)] += 1
+  }
+  assert.ok(counts.rare > 400 && counts.rare < 600, JSON.stringify(counts))
+})
+
+test('conditionForParticipant assigns the same identifier independently in another study', async () => {
+  let differs = 0
+  for (let i = 0; i < 100; i++) {
+    const a = await conditionForParticipant(`participant-${i}`, 'study-a', ['control', 'treatment'])
+    const b = await conditionForParticipant(`participant-${i}`, 'study-b', ['control', 'treatment'])
+    if (a !== b) differs += 1
+  }
+  assert.ok(differs > 30 && differs < 70, `differs ${differs}`)
+})
+
+test('participantArm is the identifier condition in the randomized phase', async () => {
+  const { config } = parseAutorunnerConfig({
+    autorunner_version: 1,
+    phases: [
+      { phase: 'onboarding', condition_id: 'onboarding', triggers: [{ type: 'timer', duration_seconds: 60 }] },
+      { phase: 'arm', condition_ids: ['1', '2'], triggers: [] },
+    ],
+  })
+  assert.equal(await participantArm(config!, 'participant-1', 'study-a'), await conditionForParticipant('participant-1', 'study-a', ['1', '2']))
+})
+
+test('participantArm honors the randomized phase forced_condition', async () => {
+  const { config } = parseAutorunnerConfig({
+    autorunner_version: 1,
+    phases: [{ phase: 'arm', condition_ids: ['1', '2'], forced_condition: '2', triggers: [] }],
+  })
+  for (let i = 0; i < 10; i++) {
+    assert.equal(await participantArm(config!, `participant-${i}`, 'study-a'), '2')
+  }
+})
+
+test('participantArm is null without a randomized phase', async () => {
+  const { config } = parseAutorunnerConfig({
+    autorunner_version: 1,
+    phases: [{ phase: 'only', condition_id: 'only', triggers: [] }],
+  })
+  assert.equal(await participantArm(config!, 'participant-1', 'study-a'), null)
 })
