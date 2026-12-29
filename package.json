@@ -28,7 +28,7 @@
     "condition-for-id": "node --experimental-strip-types scripts/condition-for-id.mjs"
   },
   "dependencies": {
-    "@bric/rex-core": "github:bric-digital/rex-core#messaging-refactor",
+    "@bric/rex-core": "github:bric-digital/rex-core#v1.0.0",
     "@types/node": "^25.6.0"
   }
 }
